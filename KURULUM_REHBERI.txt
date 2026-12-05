@@ -1,0 +1,20 @@
+MİSA TEKNİK — ANDROID & iPHONE UYGULAMA KURULUM REHBERİ (PWA)
+==============================================================
+
+1) 2 DAKİKADA ÜCRETSİZ YAYINLAMA (HTTPS ADRESİ ALMA):
+   - Bu ZIP dosyasını bilgisayarınızda bir klasöre çıkarın (içinde index.html, manifest.json, sw.js ve ikonlar bulunur).
+   - Tarayıcıdan https://app.netlify.com/drop adresine gidin (ücretsiz).
+   - Klasörü sürükleyip ekrana bırakın; size kalıcı bir https://....netlify.app linki verilecektir.
+   (Alternatif: GitHub Pages veya Vercel'e de aynı klasörü yükleyebilirsiniz.)
+
+2) ANDROID TELEFONA UYGULAMA OLARAK KURMA:
+   - Linki Android telefonda Google Chrome ile açın.
+   - Üst çubukta çıkan "📲 Uygulamayı Kur" butonuna (veya sağ üst ⋮ menü -> "Uygulamayı yükle") dokunun.
+   - MİSA Teknik ikonu telefonun ana ekranına gerçek uygulama gibi kurulur ve tarayıcı çubuğu olmadan tam ekran açılır.
+
+3) iPHONE'A UYGULAMA OLARAK KURMA:
+   - Linki iPhone'da Safari ile açın.
+   - Alttaki Paylaş (kare + yukarı ok) simgesine dokunun -> "Ana Ekrana Ekle" seçin.
+   - MİSA Teknik ikonuyla tam ekran uygulama olarak kurulur.
+
+NOT: İlk açılıştan sonra uygulama dosyaları önbelleğe alındığı için bodrum katlarda internet çekmese bile çalışmaya devam eder.
