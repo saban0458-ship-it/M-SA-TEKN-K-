@@ -7243,72 +7243,159 @@
         return;
       }
 
-      // Y eksenini AutoCAD koordinat sistemine (yukarı +Y) çevir
-      let maxY = 0;
+      // Y eksenini AutoCAD koordinat sistemine (yukarı +Y) çevir ve çizim sınırlarını hesapla
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       elems.forEach(el => {
         const b = getElementBounds(el);
-        maxY = Math.max(maxY, b.y + b.h);
+        if (Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.w) && Number.isFinite(b.h)) {
+          minX = Math.min(minX, b.x);
+          minY = Math.min(minY, b.y);
+          maxX = Math.max(maxX, b.x + b.w);
+          maxY = Math.max(maxY, b.y + b.h);
+        }
       });
-      const fy = (y) => Number((maxY - y).toFixed(2));
-      const fx = (x) => Number((x).toFixed(2));
+      if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 1000; maxY = 1000; }
+
+      const fy = (y) => Number((maxY - y).toFixed(3));
+      const fx = (x) => Number((x).toFixed(3));
+      const isOk = (...nums) => nums.every(n => typeof n === 'number' && Number.isFinite(n));
+
+      // Hex rengi en yakın AutoCAD ACI renk koduna çevir
+      function hexToAci(hex, fallback) {
+        if (!hex || typeof hex !== 'string' || !hex.startsWith('#')) return fallback;
+        const h = hex.replace('#', '');
+        if (h.length !== 6) return fallback;
+        const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+        const palette = [
+          [1, 255, 0, 0], [2, 255, 255, 0], [3, 0, 255, 0], [4, 0, 255, 255],
+          [5, 0, 0, 255], [6, 255, 0, 255], [7, 255, 255, 255], [8, 128, 128, 128],
+          [9, 192, 192, 192], [30, 255, 127, 0]
+        ];
+        let best = fallback, bestD = Infinity;
+        for (const [aci, pr, pg, pb] of palette) {
+          const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+          if (d < bestD) { bestD = d; best = aci; }
+        }
+        return best;
+      }
 
       const out = [];
       const add = (...pairs) => { for (let i = 0; i < pairs.length; i++) out.push(String(pairs[i])); };
 
-      // DXF Header + Entities (AutoCAD R12 / AC1009 — tüm AutoCAD ve ideCAD sürümlerinde sorunsuz açılır)
-      add(0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 5, 0, 'ENDSEC');
+      // 1) HEADER (AutoCAD R12 / AC1009 + cm birimi + Zoom Extents sınırları)
+      add(
+        0, 'SECTION', 2, 'HEADER',
+        9, '$ACADVER', 1, 'AC1009',
+        9, '$INSUNITS', 70, 5,
+        9, '$EXTMIN', 10, fx(minX - 50), 20, fy(maxY + 50), 30, 0,
+        9, '$EXTMAX', 10, fx(maxX + 50), 20, fy(minY - 50), 30, 0,
+        0, 'ENDSEC'
+      );
+
+      // 2) TABLES (LTYPE + LAYER tanımları — AutoCAD / ideCAD / Sta4CAD tam uyumlu)
+      add(0, 'SECTION', 2, 'TABLES');
+      add(
+        0, 'TABLE', 2, 'LTYPE', 70, 3,
+        0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, 0,
+        0, 'LTYPE', 2, 'DASHED', 70, 0, 3, 'Dashed __ __ __', 72, 65, 73, 2, 40, 15, 49, 10, 49, -5,
+        0, 'LTYPE', 2, 'CENTER', 70, 0, 3, 'Center ____ _ ____', 72, 65, 73, 4, 40, 32, 49, 20, 49, -4, 49, 4, 49, -4,
+        0, 'ENDTAB'
+      );
+      const layerDefs = [
+        ['0', 7, 'CONTINUOUS'],
+        ['KOLON', 7, 'CONTINUOUS'],
+        ['KOLON_TARAMA', 9, 'CONTINUOUS'],
+        ['KOLON_YAZI', 7, 'CONTINUOUS'],
+        ['PERDE', 6, 'CONTINUOUS'],
+        ['PERDE_TARAMA', 9, 'CONTINUOUS'],
+        ['PERDE_YAZI', 6, 'CONTINUOUS'],
+        ['KIRIS', 5, 'CONTINUOUS'],
+        ['KIRIS_EKSEN', 4, 'DASHED'],
+        ['KIRIS_YAZI', 5, 'CONTINUOUS'],
+        ['DOSEME', 4, 'DASHED'],
+        ['DOSEME_YAZI', 4, 'CONTINUOUS'],
+        ['SAFT', 2, 'CONTINUOUS'],
+        ['SAFT_YAZI', 2, 'CONTINUOUS'],
+        ['AKS', 1, 'CENTER'],
+        ['OLCU', 2, 'CONTINUOUS'],
+        ['CIZGI', 7, 'CONTINUOUS'],
+        ['METIN', 7, 'CONTINUOUS']
+      ];
+      add(0, 'TABLE', 2, 'LAYER', 70, layerDefs.length);
+      layerDefs.forEach(([lname, lcol, ltype]) => {
+        add(0, 'LAYER', 2, lname, 70, 0, 62, lcol, 6, ltype);
+      });
+      add(0, 'ENDTAB', 0, 'ENDSEC');
+
+      // 3) ENTITIES
       add(0, 'SECTION', 2, 'ENTITIES');
 
-      function dxfLine(layer, colorIdx, x1, y1, x2, y2) {
-        add(0, 'LINE', 8, layer, 62, colorIdx, 10, fx(x1), 20, fy(y1), 30, 0, 11, fx(x2), 21, fy(y2), 31, 0);
+      function dxfLine(layer, colorIdx, x1, y1, x2, y2, ltype = '') {
+        if (!isOk(x1, y1, x2, y2)) return;
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.01) return;
+        add(0, 'LINE', 8, layer, 62, colorIdx);
+        if (ltype) add(6, ltype);
+        add(10, fx(x1), 20, fy(y1), 30, 0, 11, fx(x2), 21, fy(y2), 31, 0);
       }
-      function dxfPoly(layer, colorIdx, pts, closed = true) {
+      function dxfPoly(layer, colorIdx, pts, closed = true, ltype = '') {
         if (!pts || pts.length < 2) return;
         for (let i = 0; i < pts.length; i++) {
           const p1 = pts[i];
           const p2 = pts[(i + 1) % pts.length];
           if (!closed && i === pts.length - 1) break;
-          dxfLine(layer, colorIdx, p1.x, p1.y, p2.x, p2.y);
+          dxfLine(layer, colorIdx, p1.x, p1.y, p2.x, p2.y, ltype);
         }
       }
       function dxfText(layer, colorIdx, text, x, y, height = 14, rot = 0) {
-        if (!text) return;
+        if (!text || !isOk(x, y)) return;
         const safe = String(text).replace(/[\r\n]+/g, ' ');
-        add(0, 'TEXT', 8, layer, 62, colorIdx, 10, fx(x), 20, fy(y), 30, 0, 40, height, 1, safe, 50, rot);
+        const rNorm = ((rot % 360) + 360) % 360;
+        add(0, 'TEXT', 8, layer, 62, colorIdx, 10, fx(x), 20, fy(y), 30, 0, 40, Number(Math.max(4, height).toFixed(2)), 1, safe, 50, Number(rNorm.toFixed(2)));
       }
-      function dxfCircle(layer, colorIdx, cx, cy, r) {
-        add(0, 'CIRCLE', 8, layer, 62, colorIdx, 10, fx(cx), 20, fy(cy), 30, 0, 40, Number(r.toFixed(2)));
+      function dxfCircle(layer, colorIdx, cx, cy, r, ltype = '') {
+        if (!isOk(cx, cy, r) || r <= 0.01) return;
+        add(0, 'CIRCLE', 8, layer, 62, colorIdx);
+        if (ltype) add(6, ltype);
+        add(10, fx(cx), 20, fy(cy), 30, 0, 40, Number(r.toFixed(3)));
       }
-      function dxfHatchPolygon(layer, colorIdx, pts, step = 8) {
+      function dxfHatchPolygon(layer, colorIdx, pts, baseStep = 5) {
         if (!pts || pts.length < 3) return;
+        // 45° tarama: s = x - y (ekrandaki sol-üst -> sağ-alt eğik çizgilerle birebir aynı)
         let minS = Infinity, maxS = -Infinity;
         pts.forEach(p => {
           const s = p.x - p.y;
           if (s < minS) minS = s;
           if (s > maxS) maxS = s;
         });
-        for (let s = minS + step; s < maxS; s += step) {
+        const span = maxS - minS;
+        if (!Number.isFinite(span) || span < 0.5) return;
+        // Küçük elemanlarda en az 5 çizgi, çok büyük elemanlarda makul yoğunluk
+        const step = Math.max(2, Math.min(baseStep, span / 5), span / 140);
+        const EPS = 1e-7;
+        for (let s = minS + step * 0.5; s < maxS - EPS; s += step) {
           const hits = [];
           for (let i = 0; i < pts.length; i++) {
             const a = pts[i], b = pts[(i + 1) % pts.length];
             const da = (a.x - a.y) - s;
             const db = (b.x - b.y) - s;
+            if (Math.abs(da - db) < EPS) continue;
             if ((da <= 0 && db > 0) || (db <= 0 && da > 0)) {
               const t = da / (da - db);
               hits.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
             }
           }
-          hits.sort((p, q) => p.x - q.x);
+          hits.sort((p, q) => (p.x !== q.x ? p.x - q.x : p.y - q.y));
           for (let k = 0; k + 1 < hits.length; k += 2) {
             dxfLine(layer, colorIdx, hits[k].x, hits[k].y, hits[k + 1].x, hits[k + 1].y);
           }
         }
       }
-
-      function dxfHatchCircle(layer, colorIdx, cx, cy, r, step = 8) {
+      function dxfHatchCircle(layer, colorIdx, cx, cy, r, step = 5) {
+        if (!isOk(cx, cy, r) || r <= 0.5) return;
         const pts = [];
-        for (let i = 0; i < 24; i++) {
-          const a = (i / 24) * Math.PI * 2;
+        const segs = 36;
+        for (let i = 0; i < segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
           pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
         }
         dxfHatchPolygon(layer, colorIdx, pts, step);
@@ -7327,64 +7414,143 @@
 
       elems.forEach(el => {
         if (el.type === 'rect_col' || el.type === 'wall' || el.type === 'empty_rect' || el.type === 'shaft' || el.type === 'slab') {
-          const layer = el.type === 'wall' || el.isWall ? 'PERDE' : (el.type === 'shaft' ? 'SAFT' : (el.type === 'slab' ? 'DOSEME' : 'KOLON'));
-          const colIdx = layer === 'PERDE' ? 6 : (layer === 'SAFT' ? 2 : (layer === 'DOSEME' ? 4 : 7));
+          const isWall = el.type === 'wall' || el.isWall;
+          const layer = isWall ? 'PERDE' : (el.type === 'shaft' ? 'SAFT' : (el.type === 'slab' ? 'DOSEME' : 'KOLON'));
+          const defIdx = isWall ? 6 : (el.type === 'shaft' ? 2 : (el.type === 'slab' ? 4 : 7));
+          const colIdx = hexToAci(el.color, defIdx);
           const pts = rotRectPts(el);
-          dxfPoly(layer, colIdx, pts, true);
-          if (el.hatch && el.type !== 'empty_rect' && el.type !== 'shaft' && el.type !== 'slab') {
-            dxfHatchPolygon(layer + '_TARAMA', 8, pts, 8);
+          dxfPoly(layer, colIdx, pts, true, el.type === 'slab' ? 'DASHED' : '');
+          if (el.hatch !== false && el.type !== 'empty_rect' && el.type !== 'shaft' && el.type !== 'slab') {
+            dxfHatchPolygon(layer + '_TARAMA', 9, pts, 5);
           }
           if (el.type === 'shaft') {
             dxfLine(layer, colIdx, pts[0].x, pts[0].y, pts[2].x, pts[2].y);
             dxfLine(layer, colIdx, pts[1].x, pts[1].y, pts[3].x, pts[3].y);
+          } else if (el.type === 'slab') {
+            const sr = Math.min(14, Math.min(Math.abs(el.w), Math.abs(el.h)) * 0.2);
+            dxfCircle(layer, colIdx, el.x + el.w / 2, el.y + el.h / 2, sr);
           }
-          if (el.name) dxfText(layer + '_YAZI', colIdx, el.name, el.x, el.y - 6, 14, 0);
+          if (el.name) {
+            if (el.type === 'slab' || el.type === 'shaft') {
+              dxfText(layer + '_YAZI', colIdx, el.name, el.x + el.w / 2 - 15, el.y + el.h / 2 + 6, 14, 0);
+            } else {
+              dxfText(layer + '_YAZI', colIdx, el.name, el.x, el.y - 6, 14, 0);
+            }
+          }
         } else if (el.type === 'circle_col') {
           const r = (el.w || 40) / 2;
-          dxfCircle('KOLON', 7, el.x + r, el.y + r, r);
-          if (el.hatch) dxfHatchCircle('KOLON_TARAMA', 8, el.x + r, el.y + r, r, 8);
-          if (el.name) dxfText('KOLON_YAZI', 7, el.name, el.x, el.y - 6, 14, 0);
+          const colIdx = hexToAci(el.color, 7);
+          dxfCircle('KOLON', colIdx, el.x + r, el.y + r, r);
+          if (el.hatch !== false) dxfHatchCircle('KOLON_TARAMA', 9, el.x + r, el.y + r, r, 5);
+          if (el.name) dxfText('KOLON_YAZI', colIdx, el.name, el.x, el.y - 6, 14, 0);
         } else if (el.type === 'poly_col' || el.type === 'poly_wall') {
           const layer = el.type === 'poly_wall' ? 'PERDE' : 'KOLON';
+          const colIdx = hexToAci(el.color, layer === 'PERDE' ? 6 : 7);
+          const w = el.w || 60, h = el.h || 60;
+          const cx = el.x + w / 2, cy = el.y + h / 2;
+          const rad = ((el.rotation || 0) * Math.PI) / 180;
+          const cos = Math.cos(rad), sin = Math.sin(rad);
           const localPts = getPolygonPoints(el);
-          const worldPts = localPts.map(p => ({ x: el.x + p.x, y: el.y + p.y }));
-          dxfPoly(layer, layer === 'PERDE' ? 6 : 7, worldPts, true);
-          if (el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 8, worldPts, 8);
-          if (el.name) dxfText(layer + '_YAZI', 7, el.name, el.x, el.y - 6, 14, 0);
-        } else if ((el.type === 'poly_area' || el.type === 'poly_slab' || el.type === 'poly_shaft') && Array.isArray(el.points)) {
+          const worldPts = localPts.map(p => {
+            const dx = p.x - w / 2, dy = p.y - h / 2;
+            return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+          });
+          dxfPoly(layer, colIdx, worldPts, true);
+          if (el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 9, worldPts, 5);
+          if (el.name) dxfText(layer + '_YAZI', colIdx, el.name, el.x, el.y - 6, 14, 0);
+        } else if ((el.type === 'poly_area' || el.type === 'poly_slab' || el.type === 'poly_shaft') && Array.isArray(el.points) && el.points.length >= 3) {
           const isSlab = el.type === 'poly_slab';
           const isShaft = el.type === 'poly_shaft';
           const layer = isShaft ? 'SAFT' : (isSlab ? 'DOSEME' : (el.isWall ? 'PERDE' : 'KOLON'));
-          const cIdx = isShaft ? 2 : (isSlab ? 4 : (el.isWall ? 6 : 7));
-          dxfPoly(layer, cIdx, el.points, true);
-          if (!isSlab && !isShaft && el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 8, el.points, 8);
+          const defIdx = isShaft ? 2 : (isSlab ? 4 : (el.isWall ? 6 : 7));
+          const cIdx = hexToAci(el.color, defIdx);
+          dxfPoly(layer, cIdx, el.points, true, isSlab ? 'DASHED' : '');
+          if (!isSlab && !isShaft && el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 9, el.points, 5);
           let cx = 0, cy = 0;
           el.points.forEach(p => { cx += p.x; cy += p.y; });
           cx /= el.points.length; cy /= el.points.length;
           if (isShaft) {
             el.points.forEach(p => dxfLine(layer, cIdx, p.x, p.y, cx, cy));
+          } else if (isSlab) {
+            dxfCircle(layer, cIdx, cx, cy, 12);
           }
-          if (el.name) dxfText(layer + '_YAZI', cIdx, el.name, cx - 10, cy, 14, 0);
+          if (el.name) dxfText(layer + '_YAZI', cIdx, el.name, cx - 12, cy + 5, 14, 0);
         } else if (el.type === 'beam') {
-          dxfLine('KIRIS', 5, el.x1, el.y1, el.x2, el.y2);
-          if (el.name) dxfText('KIRIS_YAZI', 5, el.name, (el.x1 + el.x2) / 2, (el.y1 + el.y2) / 2 - 6, 12, 0);
+          const bx1 = el.x1 ?? el.x, by1 = el.y1 ?? el.y;
+          const bx2 = el.x2 ?? (el.x + (el.w || 0)), by2 = el.y2 ?? (el.y + (el.h || 0));
+          if (!isOk(bx1, by1, bx2, by2)) return;
+          const colIdx = hexToAci(el.color, 5);
+          const hCm = Math.max(10, el.h || 25);
+          const dx = bx2 - bx1, dy = by2 - by1;
+          const len = Math.hypot(dx, dy) || 1;
+          let nx = -dy / len, ny = dx / len;
+          if (ny < 0 || (Math.abs(ny) < 0.001 && nx < 0)) { nx = -nx; ny = -ny; }
+          const align = el.align || 'center';
+          const ecc = parseFloat(el.eccentricity) || 0;
+          let shift = ecc;
+          if (align === 'top') shift = hCm / 2 + ecc;
+          else if (align === 'bottom') shift = -(hCm / 2 + ecc);
+          const x1 = bx1 + nx * shift, y1 = by1 + ny * shift;
+          const x2 = bx2 + nx * shift, y2 = by2 + ny * shift;
+          const half = hCm / 2;
+          // Kiriş 4 kenar konturu (çift çizgi + uç kapamalar)
+          const bPts = [
+            { x: x1 - nx * half, y: y1 - ny * half },
+            { x: x2 - nx * half, y: y2 - ny * half },
+            { x: x2 + nx * half, y: y2 + ny * half },
+            { x: x1 + nx * half, y: y1 + ny * half }
+          ];
+          dxfPoly('KIRIS', colIdx, bPts, true);
+          // Kiriş eksen çizgisi
+          dxfLine('KIRIS_EKSEN', 4, x1, y1, x2, y2, 'DASHED');
+          if (el.name) {
+            let angDeg = (-Math.atan2(dy, dx) * 180) / Math.PI;
+            if (angDeg > 90) angDeg -= 180;
+            if (angDeg < -90) angDeg += 180;
+            const midX = (x1 + x2) / 2 - nx * (half + 8);
+            const midY = (y1 + y2) / 2 - ny * (half + 8);
+            dxfText('KIRIS_YAZI', colIdx, el.name, midX, midY, 13, angDeg);
+          }
         } else if (el.type === 'axis') {
-          dxfLine('AKS', 1, el.x1, el.y1, el.x2, el.y2);
-          dxfCircle('AKS', 1, el.x1, el.y1, 16);
-          dxfCircle('AKS', 1, el.x2, el.y2, 16);
-          dxfText('AKS', 1, el.name || 'A', el.x1 - 5, el.y1 + 5, 14, 0);
-          dxfText('AKS', 1, el.name || 'A', el.x2 - 5, el.y2 + 5, 14, 0);
+          const colIdx = hexToAci(el.color, 1);
+          dxfLine('AKS', colIdx, el.x1, el.y1, el.x2, el.y2, 'CENTER');
+          dxfCircle('AKS', colIdx, el.x1, el.y1, 18);
+          dxfCircle('AKS', colIdx, el.x2, el.y2, 18);
+          dxfText('AKS', colIdx, el.name || 'A', el.x1 - 5, el.y1 + 5, 14, 0);
+          dxfText('AKS', colIdx, el.name || 'A', el.x2 - 5, el.y2 + 5, 14, 0);
         } else if (el.type === 'dimension') {
-          dxfLine('OLCU', 2, el.x1, el.y1, el.x2, el.y2);
-          dxfText('OLCU', 2, el.text || String(Math.round(Math.hypot(el.x2 - el.x1, el.y2 - el.y1))), (el.x1 + el.x2) / 2, (el.y1 + el.y2) / 2 - 6, 14, 0);
+          const colIdx = hexToAci(el.color, 2);
+          const x1 = el.x1, y1 = el.y1, x2 = el.x2, y2 = el.y2;
+          if (!isOk(x1, y1, x2, y2)) return;
+          const dx = x2 - x1, dy = y2 - y1;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len, uy = dy / len;
+          const nx = -uy, ny = ux;
+          const tick = 6;
+          // Ana ölçü çizgisi + uç sınır çizgileri + 45° mimari tikler
+          dxfLine('OLCU', colIdx, x1, y1, x2, y2);
+          dxfLine('OLCU', colIdx, x1 - nx * tick, y1 - ny * tick, x1 + nx * tick, y1 + ny * tick);
+          dxfLine('OLCU', colIdx, x2 - nx * tick, y2 - ny * tick, x2 + nx * tick, y2 + ny * tick);
+          dxfLine('OLCU', colIdx, x1 - (ux + nx) * 4, y1 - (uy + ny) * 4, x1 + (ux + nx) * 4, y1 + (uy + ny) * 4);
+          dxfLine('OLCU', colIdx, x2 - (ux + nx) * 4, y2 - (uy + ny) * 4, x2 + (ux + nx) * 4, y2 + (uy + ny) * 4);
+          let angDeg = (-Math.atan2(dy, dx) * 180) / Math.PI;
+          if (angDeg > 90) angDeg -= 180;
+          if (angDeg < -90) angDeg += 180;
+          dxfText('OLCU', colIdx, el.text || String(Math.round(len)), (x1 + x2) / 2 - nx * 9, (y1 + y2) / 2 - ny * 9, 14, angDeg);
         } else if (el.type === 'line') {
-          dxfLine('CIZGI', 7, el.x1, el.y1, el.x2, el.y2);
+          const colIdx = hexToAci(el.color, 7);
+          dxfLine('CIZGI', colIdx, el.x1, el.y1, el.x2, el.y2);
         } else if (el.type === 'arc_corner') {
-          const a1 = ((-el.endAngle) * 180) / Math.PI;
-          const a2 = ((-el.startAngle) * 180) / Math.PI;
-          add(0, 'ARC', 8, 'CIZGI', 62, 7, 10, fx(el.cx), 20, fy(el.cy), 30, 0, 40, Number(el.r.toFixed(2)), 50, Number(a1.toFixed(2)), 51, Number(a2.toFixed(2)));
+          if (!isOk(el.cx, el.cy, el.r, el.startAngle, el.endAngle) || el.r <= 0.01) return;
+          const colIdx = hexToAci(el.color, 7);
+          const normDeg = (rad) => (((-rad * 180) / Math.PI) % 360 + 360) % 360;
+          // Canvas Y-aşağı -> AutoCAD Y-yukarı: CCW canvas yayı AutoCAD'de CW olur, bu yüzden yön terslenir
+          const a1 = el.ccw ? normDeg(el.startAngle) : normDeg(el.endAngle);
+          const a2 = el.ccw ? normDeg(el.endAngle) : normDeg(el.startAngle);
+          add(0, 'ARC', 8, 'CIZGI', 62, colIdx, 10, fx(el.cx), 20, fy(el.cy), 30, 0, 40, Number(el.r.toFixed(3)), 50, Number(a1.toFixed(2)), 51, Number(a2.toFixed(2)));
         } else if (el.type === 'text') {
-          dxfText('METIN', 7, el.content || '', el.x, el.y, (el.fontSize || 11) * 1.6, -(el.rotation || 0));
+          const colIdx = hexToAci(el.color, 7);
+          dxfText('METIN', colIdx, el.content || '', el.x, el.y, (el.fontSize || 11) * 1.6, -(el.rotation || 0));
         }
       });
 
