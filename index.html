@@ -2,15 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0f172a">
-  <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="MİSA Teknik">
-  <link rel="manifest" href="./manifest.json">
-  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MİSA TEKNİK - Betonarme Binalar İçin Veri Toplama ve Deprem Performans Sistemi</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
@@ -363,10 +355,6 @@
       </div>
 
       <div class="flex items-center flex-wrap gap-2 text-xs">
-        <button type="button" id="btnPwaInstall" onclick="triggerPwaInstall()" class="hidden bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold px-3 py-1.5 rounded flex items-center gap-1.5 shadow-sm transition">
-          <span>📲 Uygulamayı Kur</span>
-        </button>
-
         <button id="btnViewReport" onclick="switchView('report')" class="bg-red-600 hover:bg-red-700 text-white font-medium px-3 py-1.5 rounded flex items-center gap-1.5 shadow-sm transition">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           <span>Rapor Sayfaları (A4)</span>
@@ -6633,41 +6621,6 @@
       }
 
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      function dxfHatchPolygon(layer, colorIdx, pts, step = 8) {
-        if (!pts || pts.length < 3) return;
-        let minS = Infinity, maxS = -Infinity;
-        pts.forEach(p => {
-          const s = p.x - p.y;
-          if (s < minS) minS = s;
-          if (s > maxS) maxS = s;
-        });
-        for (let s = minS + step; s < maxS; s += step) {
-          const hits = [];
-          for (let i = 0; i < pts.length; i++) {
-            const a = pts[i], b = pts[(i + 1) % pts.length];
-            const da = (a.x - a.y) - s;
-            const db = (b.x - b.y) - s;
-            if ((da <= 0 && db > 0) || (db <= 0 && da > 0)) {
-              const t = da / (da - db);
-              hits.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
-            }
-          }
-          hits.sort((p, q) => p.x - q.x);
-          for (let k = 0; k + 1 < hits.length; k += 2) {
-            dxfLine(layer, colorIdx, hits[k].x, hits[k].y, hits[k + 1].x, hits[k + 1].y);
-          }
-        }
-      }
-
-      function dxfHatchCircle(layer, colorIdx, cx, cy, r, step = 8) {
-        const pts = [];
-        for (let i = 0; i < 24; i++) {
-          const a = (i / 24) * Math.PI * 2;
-          pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
-        }
-        dxfHatchPolygon(layer, colorIdx, pts, step);
-      }
-
       elems.forEach(el => {
         const b = getElementBounds(el);
         minX = Math.min(minX, b.x - 20);
@@ -7325,6 +7278,40 @@
       }
       function dxfCircle(layer, colorIdx, cx, cy, r) {
         add(0, 'CIRCLE', 8, layer, 62, colorIdx, 10, fx(cx), 20, fy(cy), 30, 0, 40, Number(r.toFixed(2)));
+      }
+      function dxfHatchPolygon(layer, colorIdx, pts, step = 8) {
+        if (!pts || pts.length < 3) return;
+        let minS = Infinity, maxS = -Infinity;
+        pts.forEach(p => {
+          const s = p.x - p.y;
+          if (s < minS) minS = s;
+          if (s > maxS) maxS = s;
+        });
+        for (let s = minS + step; s < maxS; s += step) {
+          const hits = [];
+          for (let i = 0; i < pts.length; i++) {
+            const a = pts[i], b = pts[(i + 1) % pts.length];
+            const da = (a.x - a.y) - s;
+            const db = (b.x - b.y) - s;
+            if ((da <= 0 && db > 0) || (db <= 0 && da > 0)) {
+              const t = da / (da - db);
+              hits.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+            }
+          }
+          hits.sort((p, q) => p.x - q.x);
+          for (let k = 0; k + 1 < hits.length; k += 2) {
+            dxfLine(layer, colorIdx, hits[k].x, hits[k].y, hits[k + 1].x, hits[k + 1].y);
+          }
+        }
+      }
+
+      function dxfHatchCircle(layer, colorIdx, cx, cy, r, step = 8) {
+        const pts = [];
+        for (let i = 0; i < 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
+          pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+        }
+        dxfHatchPolygon(layer, colorIdx, pts, step);
       }
       function rotRectPts(el) {
         const cx = el.x + el.w / 2, cy = el.y + el.h / 2;
@@ -8081,30 +8068,6 @@
       }
     }
 
-    let deferredPwaPrompt = null;
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferredPwaPrompt = e;
-      const btn = document.getElementById('btnPwaInstall');
-      if (btn) btn.classList.remove('hidden');
-    });
-    async function triggerPwaInstall() {
-      if (!deferredPwaPrompt) {
-        showToast("Tarayıcı menüsünden 'Ana Ekrana Ekle' seçeneğini kullanabilirsiniz", "📲");
-        return;
-      }
-      deferredPwaPrompt.prompt();
-      const { outcome } = await deferredPwaPrompt.userChoice;
-      deferredPwaPrompt = null;
-      const btn = document.getElementById('btnPwaInstall');
-      if (btn) btn.classList.add('hidden');
-      if (outcome === 'accepted') showToast("MİSA Teknik uygulaması kuruluyor...", "✅");
-    }
-    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch(() => {});
-      });
-    }
   </script>
 </body>
 </html>

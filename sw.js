@@ -1,4 +1,4 @@
-const CACHE_NAME = 'misa-teknik-pwa-v4';
+const CACHE_NAME = 'misa-teknik-pwa-v5';
 const CORE_ASSETS = [
   './',
   './index.html',
