@@ -2763,17 +2763,50 @@
       else sel.className = "w-28 bg-red-600 text-white font-extrabold border-0 px-2 py-0.5 rounded text-[8pt] text-center shadow-sm cursor-pointer";
     }
 
+    function compressPhotoDataUrl(dataUrl, maxDim = 1100, quality = 0.72) {
+      return new Promise((resolve) => {
+        if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+          resolve(dataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (!w || !h) { resolve(dataUrl); return; }
+            const scale = Math.min(1, maxDim / Math.max(w, h));
+            const tw = Math.max(1, Math.round(w * scale));
+            const th = Math.max(1, Math.round(h * scale));
+            const c = document.createElement('canvas');
+            c.width = tw;
+            c.height = th;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, tw, th);
+            ctx.drawImage(img, 0, 0, tw, th);
+            const out = c.toDataURL('image/jpeg', quality);
+            resolve(out.length < dataUrl.length ? out : dataUrl);
+          } catch (e) {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+    }
+
     function uploadImage(input, target) {
       if (input.files && input.files[0]) {
         const reader = new FileReader();
-        reader.onload = function(e) {
-          if (typeof target === 'string') {
-            const el = document.getElementById(target);
-            if (el) el.src = e.target.result;
-          } else if (target) {
-            target.src = e.target.result;
+        reader.onload = async function(e) {
+          const compressed = await compressPhotoDataUrl(e.target.result, 1100, 0.72);
+          const el = (typeof target === 'string') ? document.getElementById(target) : target;
+          if (el) {
+            el.src = compressed;
+            el.dataset.userPhoto = '1';
           }
-          showToast("Fotoğraf güncellendi");
+          showToast("Fotoğraf güncellendi", "📷");
         };
         reader.readAsDataURL(input.files[0]);
       }
@@ -6761,17 +6794,28 @@
     async function saveProjectToLocal() {
       try {
         if (typeof collectFullProjectState === 'function') collectFullProjectState();
-        localStorage.setItem('misa_active_project', JSON.stringify(currentProject));
-        let list = JSON.parse(localStorage.getItem('misa_project_archive') || '[]');
-        const existingIdx = list.findIndex(p => p.id === currentProject.id);
-        if (existingIdx >= 0) list[existingIdx] = currentProject;
-        else list.unshift(currentProject);
-        localStorage.setItem('misa_project_archive', JSON.stringify(list));
+        let localOk = true;
+        try {
+          localStorage.setItem('misa_active_project', JSON.stringify(currentProject));
+          let list = JSON.parse(localStorage.getItem('misa_project_archive') || '[]');
+          const existingIdx = list.findIndex(p => p.id === currentProject.id);
+          if (existingIdx >= 0) list[existingIdx] = currentProject;
+          else list.unshift(currentProject);
+          if (list.length > 8) list = list.slice(0, 8);
+          localStorage.setItem('misa_project_archive', JSON.stringify(list));
+        } catch (quotaErr) {
+          // Tarayıcı 5MB localStorage sınırına ulaştıysa fotoğrafları hafifletip yerel kaydı koru; Buluta tam fotoğraf gider
+          try {
+            const light = JSON.parse(JSON.stringify(currentProject));
+            delete light.userPhotos;
+            localStorage.setItem('misa_active_project', JSON.stringify(light));
+          } catch (e2) { localOk = false; }
+        }
         if (typeof isCloudConfigured === 'function' && isCloudConfigured()) {
           const ok = await saveProjectToCloud(true);
-          showToast(ok ? "Proje cihaza ve Ortak Bulut Arşivine kaydedildi" : "Cihaza kaydedildi (Bulut bağlantısı yok)", ok ? "☁️" : "⚠️");
+          showToast(ok ? "Tüm fotoğraflar ve verilerle Ortak Buluta kaydedildi" : (localOk ? "Cihaza kaydedildi (Bulut bağlantısı yok)" : "Bulut bağlantısı yok"), ok ? "☁️" : "⚠️");
         } else {
-          showToast("Proje cihaz hafızasına kaydedildi");
+          showToast(localOk ? "Proje cihaz hafızasına kaydedildi" : "Cihaz hafızası dolu, Buluta kaydedin", localOk ? "✅" : "⚠️");
         }
       } catch (e) {
         showToast("Kaydetme hatası: " + e.message, "❌");
@@ -6864,10 +6908,8 @@
         reader.onload = function(e) {
           try {
             const imported = JSON.parse(e.target.result);
-            currentProject = imported;
-            syncProjectCadFloors();
-            renderAll();
-            renderCadPreview();
+            if (typeof applyFullProjectState === 'function') applyFullProjectState(imported);
+            else { currentProject = imported; syncProjectCadFloors(); renderAll(); renderCadPreview(); }
             closeArchiveModal();
             showToast("Ortak ağdan proje başarıyla içe aktarıldı");
           } catch (err) {
@@ -7219,8 +7261,10 @@
 
       if (targetImg) {
         const reader = new FileReader();
-        reader.onload = function(ev) {
-          targetImg.src = ev.target.result;
+        reader.onload = async function(ev) {
+          const compressed = await compressPhotoDataUrl(ev.target.result, 1100, 0.72);
+          targetImg.src = compressed;
+          targetImg.dataset.userPhoto = '1';
           showToast("Fotoğraf güncellendi", "📷");
         };
         reader.readAsDataURL(file);
@@ -7970,17 +8014,64 @@
       loadCloudProjectList();
     }
 
+    const STATIC_IMG_ALTS = new Set(['MİSA TEKNİK', 'Misa Teknik Kaşe İmza', 'AFAD Deprem Haritası']);
+    let INITIAL_PHOTO_DEFAULTS = null;
+
+    function isUserPhotoImg(img) {
+      if (!img) return false;
+      const alt = (img.getAttribute('alt') || '').trim();
+      return !STATIC_IMG_ALTS.has(alt);
+    }
+
+    function captureInitialPhotoDefaults() {
+      if (INITIAL_PHOTO_DEFAULTS) return;
+      const root = document.getElementById('reportContainer');
+      if (!root) return;
+      INITIAL_PHOTO_DEFAULTS = {};
+      let idx = 0;
+      root.querySelectorAll('img').forEach(img => {
+        if (!isUserPhotoImg(img)) return;
+        INITIAL_PHOTO_DEFAULTS[idx] = img.getAttribute('src') || '';
+        idx++;
+      });
+    }
+    window.addEventListener('DOMContentLoaded', () => setTimeout(captureInitialPhotoDefaults, 50));
+
+    function stripImgSrcsFromHtml(html) {
+      if (!html) return '';
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      tmp.querySelectorAll('img').forEach(img => {
+        if (isUserPhotoImg(img)) img.setAttribute('src', '');
+      });
+      return tmp.innerHTML;
+    }
+
     function collectFullProjectState() {
+      captureInitialPhotoDefaults();
       const formFields = {};
       const checks = {};
       const radios = {};
+      const domControls = [];
+      const userPhotos = {};
       const root = document.getElementById('reportContainer');
+
       if (root) {
-        root.querySelectorAll('input[id], select[id], textarea[id]').forEach(el => {
+        root.querySelectorAll('input, select, textarea').forEach((el, idx) => {
           if (el.type === 'file') return;
-          if (el.type === 'checkbox') checks[el.id] = el.checked;
-          else if (el.type !== 'radio') formFields[el.id] = el.value;
+          if (el.id) {
+            if (el.type === 'checkbox') checks[el.id] = el.checked;
+            else if (el.type !== 'radio') formFields[el.id] = el.value;
+          }
+          // ID'si olmayan 130+ input dahil (kat adları, kat yükseklikleri, Schmidt değerleri, fotoğraf açıklamaları, yorumlar) hepsini sırayla kaydet
+          domControls.push({
+            i: idx,
+            t: el.type || el.tagName.toLowerCase(),
+            v: (el.type === 'checkbox' || el.type === 'radio') ? undefined : el.value,
+            c: (el.type === 'checkbox' || el.type === 'radio') ? !!el.checked : undefined
+          });
         });
+
         // name bazlı çoklu checkbox'lar (ör. techSystem)
         const multiChecks = {};
         root.querySelectorAll('input[type="checkbox"][name]').forEach(el => {
@@ -7988,10 +8079,29 @@
           if (el.checked) multiChecks[el.name].push(el.value);
         });
         checks.__multi = multiChecks;
+
         root.querySelectorAll('input[type="radio"]:checked').forEach(el => {
           if (el.name) radios[el.name] = el.value;
         });
+
+        // Tüm kullanıcı fotoğraflarını (Kapak, Schmidt, Donatı, İnceleme, Merdiven, Lift) kaydet
+        let pIdx = 0;
+        root.querySelectorAll('img').forEach(img => {
+          if (!isUserPhotoImg(img)) return;
+          const curSrc = img.getAttribute('src') || '';
+          const defSrc = (INITIAL_PHOTO_DEFAULTS && INITIAL_PHOTO_DEFAULTS[pIdx]) || '';
+          if (curSrc && (img.dataset.userPhoto === '1' || curSrc !== defSrc)) {
+            userPhotos[pIdx] = curSrc;
+          }
+          pIdx++;
+        });
       }
+
+      const stairEl = document.getElementById('pageStair');
+      const liftEl = document.getElementById('pageLift');
+      const hasStairPage = stairEl ? (stairEl.style.display !== 'none' && !stairEl.classList.contains('hidden')) : true;
+      const hasLiftPage = liftEl ? (liftEl.style.display !== 'none' && !liftEl.classList.contains('hidden')) : true;
+      const photoPageCount = root ? root.querySelectorAll('.photo-page').length : 3;
 
       const reg = (document.getElementById('fieldRegion')?.value || currentProject.region || 'MİSA').trim();
       const bra = (document.getElementById('fieldBranch')?.value || currentProject.branch || 'ŞUBE').trim();
@@ -8001,9 +8111,18 @@
       currentProject.branch = bra;
       currentProject.name = `${reg} - ${bra}`;
       currentProject.date = repDate;
+      currentProject.hasStairPage = hasStairPage;
+      currentProject.hasLiftPage = hasLiftPage;
+      currentProject.photoPageCount = photoPageCount;
+      currentProject.schmidtTbodyHtml = document.getElementById('schmidtTbody')?.innerHTML || '';
+      currentProject.schmidtPhotosHtml = stripImgSrcsFromHtml(document.getElementById('schmidtPhotosContainer')?.innerHTML || '');
+      currentProject.rebarPhotosHtml = stripImgSrcsFromHtml(document.getElementById('rebarPhotosGrid')?.innerHTML || '');
       currentProject.formFields = formFields;
       currentProject.checks = checks;
       currentProject.radios = radios;
+      currentProject.domControls = domControls;
+      currentProject.userPhotos = userPhotos;
+
       if (currentProject.cadFloors && currentProject.cadFloor) {
         currentProject.cadFloors[currentProject.cadFloor] = cadState.elements;
         currentProject.cadElements = cadState.elements;
@@ -8013,8 +8132,52 @@
 
     function applyFullProjectState(prj) {
       if (!prj) return;
+      captureInitialPhotoDefaults();
       currentProject = JSON.parse(JSON.stringify(prj));
       const root = document.getElementById('reportContainer');
+
+      // 1) Merdiven ve Yük Lifti sayfa görünürlüklerini geri yükle
+      const stairEl = document.getElementById('pageStair');
+      const stairNav = document.getElementById('navStairLink');
+      if (stairEl && typeof currentProject.hasStairPage === 'boolean') {
+        stairEl.style.display = currentProject.hasStairPage ? 'flex' : 'none';
+        if (stairNav) stairNav.style.display = currentProject.hasStairPage ? 'block' : 'none';
+      }
+      const liftEl = document.getElementById('pageLift');
+      const liftNav = document.getElementById('navLiftLink');
+      if (liftEl && typeof currentProject.hasLiftPage === 'boolean') {
+        liftEl.style.display = currentProject.hasLiftPage ? 'flex' : 'none';
+        if (liftNav) liftNav.style.display = currentProject.hasLiftPage ? 'block' : 'none';
+      }
+
+      // 2) İnceleme fotoğraf sayfası sayısını birebir eşitle
+      if (root && typeof currentProject.photoPageCount === 'number' && currentProject.photoPageCount >= 1) {
+        let curPages = root.querySelectorAll('.photo-page');
+        while (curPages.length < currentProject.photoPageCount) {
+          addPhotoPage();
+          curPages = root.querySelectorAll('.photo-page');
+        }
+        while (curPages.length > currentProject.photoPageCount && curPages.length > 1) {
+          curPages[curPages.length - 1].remove();
+          curPages = root.querySelectorAll('.photo-page');
+        }
+      }
+
+      // 3) Dinamik tabloları ve fotoğraf kutu sayılarını geri yükle (Schmidt satırları, Schmidt ve Donatı fotoğraf kutuları)
+      if (currentProject.schmidtTbodyHtml) {
+        const tb = document.getElementById('schmidtTbody');
+        if (tb) tb.innerHTML = currentProject.schmidtTbodyHtml;
+      }
+      if (currentProject.schmidtPhotosHtml) {
+        const sp = document.getElementById('schmidtPhotosContainer');
+        if (sp) sp.innerHTML = currentProject.schmidtPhotosHtml;
+      }
+      if (currentProject.rebarPhotosHtml) {
+        const rp = document.getElementById('rebarPhotosGrid');
+        if (rp) rp.innerHTML = currentProject.rebarPhotosHtml;
+      }
+
+      // 4) ID ve name bazlı alanları geri yükle
       if (root && currentProject.formFields) {
         Object.keys(currentProject.formFields).forEach(id => {
           const el = document.getElementById(id);
@@ -8044,12 +8207,51 @@
           });
         });
       }
+
+      // 5) ID'si olmayan 130+ input dahil tüm form elemanlarını birebir geri yükle
+      if (root && Array.isArray(currentProject.domControls) && currentProject.domControls.length > 0) {
+        const allCtrls = root.querySelectorAll('input, select, textarea');
+        currentProject.domControls.forEach(item => {
+          const el = allCtrls[item.i];
+          if (!el || el.type === 'file') return;
+          if (el.type === 'checkbox' || el.type === 'radio') {
+            if (typeof item.c === 'boolean') el.checked = item.c;
+          } else if (typeof item.v === 'string') {
+            el.value = item.v;
+          }
+        });
+      }
+
+      // 6) Tüm kullanıcı fotoğraflarını geri yükle (değişmemiş slotları temiz varsayılana döndür)
+      if (root) {
+        const savedPhotos = currentProject.userPhotos || {};
+        let pIdx = 0;
+        root.querySelectorAll('img').forEach(img => {
+          if (!isUserPhotoImg(img)) return;
+          if (savedPhotos[pIdx]) {
+            img.src = savedPhotos[pIdx];
+            img.dataset.userPhoto = '1';
+          } else if (INITIAL_PHOTO_DEFAULTS && INITIAL_PHOTO_DEFAULTS[pIdx]) {
+            img.src = INITIAL_PHOTO_DEFAULTS[pIdx];
+            delete img.dataset.userPhoto;
+          }
+          pIdx++;
+        });
+      }
+
+      // 7) Tüm hesaplamaları, Schmidt satır ortalamalarını, donatı mantığını, risk rozetini ve CAD rölöveyi güncelle
+      document.querySelectorAll('#schmidtTbody tr').forEach(tr => {
+        const firstVal = tr.querySelector('.r-val');
+        if (firstVal && typeof calcSchmidtRow === 'function') calcSchmidtRow(firstVal);
+      });
+      if (typeof calcSchmidtOverall === 'function') calcSchmidtOverall();
       syncProjectCadFloors();
       syncProjectHeaders();
       updateRiskBadge();
       renderAll();
       renderCadPreview();
       fitReportPagesToViewport();
+      if (typeof initSmartFormNavigation === 'function') initSmartFormNavigation();
     }
 
     async function saveProjectToCloud(silent = false) {
@@ -8061,7 +8263,20 @@
         }
         return false;
       }
+      if (!silent) showToast("Fotoğraflar ve rapor buluta hazırlanıyor...", "☁️");
       const snapshot = collectFullProjectState();
+
+      // Büyük boyutlu fotoğraflar varsa buluta göndermeden önce otomatik sıkıştır
+      if (snapshot.userPhotos) {
+        const keys = Object.keys(snapshot.userPhotos);
+        for (const k of keys) {
+          const val = snapshot.userPhotos[k];
+          if (typeof val === 'string' && val.startsWith('data:image/') && val.length > 220000) {
+            snapshot.userPhotos[k] = await compressPhotoDataUrl(val, 1100, 0.70);
+          }
+        }
+      }
+
       const payload = {
         id: snapshot.id,
         company_pin: cfg.pin,
@@ -8091,7 +8306,7 @@
         }
         updateCloudBadge(true);
         if (!silent) {
-          showToast("Proje Ortak Bulut Arşivine kaydedildi", "☁️");
+          showToast("Rapor, tüm fotoğraflar ve çizimler buluta kaydedildi", "☁️");
           loadCloudProjectList();
         }
         return true;
