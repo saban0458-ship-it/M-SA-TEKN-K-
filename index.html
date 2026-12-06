@@ -3967,8 +3967,8 @@
 
       // Basılı Tut & Yerleştir canlı önizleme (kolon, perde, poligon, boşluk, metin + çizgi/kiriş ilk nokta nişangahı)
       if (!cadState.isDrawingFree && !cadState.linearPendingDraft && cadState.activeTool !== 'select' && cadState.activeTool !== 'pan') {
-        const isLinearTool = ['beam', 'line', 'dimension', 'axis'].includes(cadState.activeTool);
-        if (isLinearTool) {
+        const isPointTool = ['beam', 'line', 'dimension', 'axis', 'slab', 'shaft'].includes(cadState.activeTool);
+        if (isPointTool) {
           if (cadState.hasPointerInCanvas && !cadState.placementOutOfBounds && !cadState.linearPendingP1) {
             drawAutoCadCrosshair(ctx, cadState.currentWorldX, cadState.currentWorldY, '#34d399');
           }
@@ -5474,6 +5474,9 @@
           pts.push({ x: b.x + b.w, y: b.y + b.h / 2, kind: 'mid', label: `${typeLbl} Ortası` });
         }
       });
+      if (cadState.polyDrawPts && cadState.polyDrawPts.length >= 3) {
+        pts.push({ x: cadState.polyDrawPts[0].x, y: cadState.polyDrawPts[0].y, kind: 'corner', label: 'Başlangıç (Kapat)' });
+      }
       return pts;
     }
 
@@ -5595,12 +5598,18 @@
         return;
       }
       if (cadState.activeTool === 'slab' || cadState.activeTool === 'shaft') {
+        // Dokunduğun an köşe koymaz! Diğer objeler gibi basılı tutup sürükleyerek istediğin noktaya bırakınca köşe koyar.
         const rect = cadState.canvas.getBoundingClientRect();
         const dpr = cadState.dpr || 1;
         const rawX = ((e.clientX - rect.left) * dpr - cadState.panX) / cadState.scale;
         const rawY = ((e.clientY - rect.top) * dpr - cadState.panY) / cadState.scale;
         const snapped = getPlacementSnappedCenter(rawX, rawY, null);
-        addPolySlabOrShaftCorner(snapped.x, snapped.y);
+        cadState.currentWorldX = snapped.x;
+        cadState.currentWorldY = snapped.y;
+        cadState.isPlacingObject = true;
+        cadState.placementOutOfBounds = false;
+        cadState.placementSpec = null;
+        drawCad();
         return;
       }
 
@@ -5926,7 +5935,9 @@
         cadState.isPlacingObject = false;
         const isLinearTool = ['beam', 'line', 'dimension', 'axis'].includes(cadState.activeTool);
         if (!cadState.placementOutOfBounds && isClientPointInCanvas(e.clientX, e.clientY)) {
-          if (isLinearTool) {
+          if (cadState.activeTool === 'slab' || cadState.activeTool === 'shaft') {
+            addPolySlabOrShaftCorner(cadState.currentWorldX, cadState.currentWorldY);
+          } else if (isLinearTool) {
             if (!cadState.linearPendingP1) {
               cadState.linearPendingP1 = { x: cadState.currentWorldX, y: cadState.currentWorldY };
               showToast("1. nokta verildi — şimdi 2. nokta istikametini seçin", "📍");
@@ -7058,7 +7069,14 @@
                 span.style.display = 'inline-block';
                 span.style.border = 'none';
                 if (sel.id !== 'riskStatus') span.style.background = 'transparent';
-                else { span.style.padding = '2px 8px'; span.style.lineHeight = '1.3'; }
+                else {
+                  span.style.display = 'inline-flex';
+                  span.style.alignItems = 'center';
+                  span.style.justifyContent = 'center';
+                  span.style.height = '22px';
+                  span.style.padding = '0 8px 4px 8px';
+                  span.style.lineHeight = '1';
+                }
                 sel.parentNode && sel.parentNode.replaceChild(span, sel);
               });
               clonedDoc.querySelectorAll('input[type="text"], input[type="number"], input[type="date"]').forEach(inp => {
@@ -7260,9 +7278,12 @@
     // 3. AUTOCAD UYUMLU DXF (.dxf — DWG'YE AÇILABİLİR VEKTÖR) DIŞA AKTARIM
     // ==============================================================
     function exportCadToDxf() {
-      const elems = (currentProject.cadFloors && currentProject.cadFloors[currentProject.cadFloor])
-        ? currentProject.cadFloors[currentProject.cadFloor]
-        : (currentProject.cadElements || []);
+      try {
+      const elems = (cadState.elements && cadState.elements.length > 0)
+        ? cadState.elements
+        : ((currentProject.cadFloors && currentProject.cadFloors[currentProject.cadFloor])
+          ? currentProject.cadFloors[currentProject.cadFloor]
+          : (currentProject.cadElements || []));
 
       if (!elems || elems.length === 0) {
         showToast("Dışa aktarılacak çizim elemanı bulunamadı", "⚠️");
@@ -7344,11 +7365,19 @@
           if (el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 8, worldPts, 8);
           if (el.name) dxfText(layer + '_YAZI', 7, el.name, el.x, el.y - 6, 14, 0);
         } else if ((el.type === 'poly_area' || el.type === 'poly_slab' || el.type === 'poly_shaft') && Array.isArray(el.points)) {
-          const layer = el.isWall ? 'PERDE' : 'KOLON';
-          dxfPoly(layer, el.isWall ? 6 : 7, el.points, true);
-          if (el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 8, el.points, 8);
-          const b = getElementBounds(el);
-          if (el.name) dxfText(layer + '_YAZI', 7, el.name, b.x, b.y - 6, 14, 0);
+          const isSlab = el.type === 'poly_slab';
+          const isShaft = el.type === 'poly_shaft';
+          const layer = isShaft ? 'SAFT' : (isSlab ? 'DOSEME' : (el.isWall ? 'PERDE' : 'KOLON'));
+          const cIdx = isShaft ? 2 : (isSlab ? 4 : (el.isWall ? 6 : 7));
+          dxfPoly(layer, cIdx, el.points, true);
+          if (!isSlab && !isShaft && el.hatch !== false) dxfHatchPolygon(layer + '_TARAMA', 8, el.points, 8);
+          let cx = 0, cy = 0;
+          el.points.forEach(p => { cx += p.x; cy += p.y; });
+          cx /= el.points.length; cy /= el.points.length;
+          if (isShaft) {
+            el.points.forEach(p => dxfLine(layer, cIdx, p.x, p.y, cx, cy));
+          }
+          if (el.name) dxfText(layer + '_YAZI', cIdx, el.name, cx - 10, cy, 14, 0);
         } else if (el.type === 'beam') {
           dxfLine('KIRIS', 5, el.x1, el.y1, el.x2, el.y2);
           if (el.name) dxfText('KIRIS_YAZI', 5, el.name, (el.x1 + el.x2) / 2, (el.y1 + el.y2) / 2 - 6, 12, 0);
@@ -7375,18 +7404,26 @@
       add(0, 'ENDSEC', 0, 'EOF');
 
       const dxfContent = out.join('\r\n');
-      const blob = new Blob([dxfContent], { type: 'application/dxf' });
+      const reg = (document.getElementById('fieldRegion')?.value || currentProject.region || 'MISA').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const floorSlug = (currentProject.cadFloor || 'ZEMIN_KAT').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const fileName = `${reg}_${floorSlug}_ROLOVE_AUTOCAD.dxf`;
+      const blob = new Blob([dxfContent], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const reg = (document.getElementById('fieldRegion')?.value || currentProject.region || 'MISA').trim().replace(/\s+/g, '_');
-      const floorSlug = (currentProject.cadFloor || 'ZEMIN_KAT').replace(/\s+/g, '_');
       a.href = url;
-      a.download = `${reg}_${floorSlug}_ROLOVE_AUTOCAD.dxf`;
+      a.download = fileName;
+      a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("AutoCAD uyumlu DXF (taramalarıyla) indirildi", "📐");
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 15000);
+      showToast(`AutoCAD DXF indirildi: ${fileName}`, "📐");
+      } catch (err) {
+        console.error('DXF export error:', err);
+        showToast("DXF aktarım hatası: " + (err.message || err), "❌");
+      }
     }
 
     // ==============================================================
@@ -7938,9 +7975,11 @@
       try {
         const url = `${cfg.url}/rest/v1/misa_projeler?company_pin=eq.${encodeURIComponent(cfg.pin)}&select=id,name,region,branch,report_date,cad_floor,updated_at&order=updated_at.desc&limit=100`;
         const res = await fetch(url, {
+          cache: 'no-store',
           headers: {
             'apikey': cfg.key,
-            'Authorization': `Bearer ${cfg.key}`
+            'Authorization': `Bearer ${cfg.key}`,
+            'Cache-Control': 'no-cache'
           }
         });
         if (!res.ok) {
@@ -8003,7 +8042,8 @@
         showToast("Proje buluttan indiriliyor...", "☁️");
         const url = `${cfg.url}/rest/v1/misa_projeler?id=eq.${encodeURIComponent(id)}&company_pin=eq.${encodeURIComponent(cfg.pin)}&select=project_data`;
         const res = await fetch(url, {
-          headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}` }
+          cache: 'no-store',
+          headers: { 'apikey': cfg.key, 'Authorization': `Bearer ${cfg.key}`, 'Cache-Control': 'no-cache' }
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const rows = await res.json();

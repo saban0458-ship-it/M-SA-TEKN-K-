@@ -1,4 +1,4 @@
-const CACHE_NAME = 'misa-teknik-pwa-v3';
+const CACHE_NAME = 'misa-teknik-pwa-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -26,7 +26,13 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
-  // HTML sayfası için önce ağ (güncellemeleri anında alsın), internet yoksa önbellek
+  const url = new URL(req.url);
+  // Supabase ortak bulut API isteklerini ASLA önbelleğe alma — her zaman canlı veriyi çek!
+  if (url.hostname.includes('supabase.co') || url.pathname.includes('/rest/v1/')) {
+    event.respondWith(fetch(req));
+    return;
+  }
+
   if (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html')) {
     event.respondWith(
       fetch(req).then((res) => {
@@ -38,7 +44,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Diğer dosyalar ve CDN kütüphaneleri için önce önbellek, yoksa ağdan indirip önbelleğe al
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
